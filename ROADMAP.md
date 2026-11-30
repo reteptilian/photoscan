@@ -28,6 +28,8 @@ User-confirmed: discovery and connection work after selecting the phone from the
 
 See [README.md](README.md) for the current workflow, limitations, and test commands.
 
+See [physical testing follow-ups](FIELD_NOTES.md) for the 2026-11-30 session findings on crop reliability, calibration responsiveness and guidance, orientation, and archive usability.
+
 ## Slice Tracker
 
 | ID | Slice | Status | Dependencies / Notes |
