@@ -2,6 +2,23 @@ import Foundation
 
 /// Keeps the sandbox grant alive for as long as the archive is in use.
 final class ArchiveFolderSelection {
+    struct Recent: Codable, Identifiable {
+        let name: String
+        let bookmark: Data
+        let path: String
+        var id: Data { bookmark }
+    }
+    var recent: [Recent] {
+        guard let data = defaults.data(forKey: "recentProjects") else { return [] }
+        return (try? JSONDecoder().decode([Recent].self, from: data)) ?? []
+    }
+    func selectRecent(_ item: Recent) throws -> URL {
+        var stale = false
+        let url = try URL(resolvingBookmarkData: item.bookmark, options: [.withSecurityScope, .withoutUI],
+                          relativeTo: nil, bookmarkDataIsStale: &stale)
+        try select(url)
+        return url
+    }
     static let bookmarkKey = "archiveFolderBookmark"
     private let defaults: UserDefaults
     private var accessedURL: URL?
@@ -41,6 +58,12 @@ final class ArchiveFolderSelection {
             if saveBookmark {
                 let bookmark = try url.bookmarkData(options: .withSecurityScope,
                                                     includingResourceValuesForKeys: nil, relativeTo: nil)
+                // Comparing stored paths avoids resolving every recent bookmark (and
+                // potentially waking unavailable volumes) just to update this menu.
+                let path = url.resolvingSymlinksInPath().standardizedFileURL.path
+                var items = recent.filter { $0.path != path }
+                items.insert(Recent(name: url.lastPathComponent, bookmark: bookmark, path: path), at: 0)
+                defaults.set(try JSONEncoder().encode(Array(items.prefix(10))), forKey: "recentProjects")
                 defaults.set(bookmark, forKey: Self.bookmarkKey)
             }
         } catch {

@@ -47,6 +47,8 @@ Implementation follow-up (2026-12-03): Capture opens a resumable guide at the ex
 
 ### 6. Archive and project usability
 
+Implementation follow-up (2026-12-03): named folder-backed projects now have a thumbnail browser, automatic capture-session grouping, search/filter/sort, reopening of unfinished reviews after restart, batch metadata/rotation, and selected/project flat-folder exports. Export date filling is explicit and preserves recorded date knowledge plus a generated description note; export history distinguishes later edits. Browser/model/export smoke checks and the desktop build pass; native preview checks cover browser selection and editing/export dialogs. Physical collection workflow testing remains pending. Folder chooser presentation is now asynchronous with diagnostic events; the originally reported spinner/delay is not a confirmed resolved issue.
+
 - The archive's machine-generated directory names and deeply nested image files are difficult to navigate as a user.
 - Consider a project concept and a friendly browser of captured images, separate from the internal datastore layout.
 - Let users find, review, and export scans without understanding internal asset directories.

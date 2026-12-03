@@ -43,7 +43,7 @@ See [physical testing follow-ups](FIELD_NOTES.md) for the 2026-11-30 session fin
 | S04 | Multi-print extraction | Done | Automated checks passed; real-print/UI validation remains S01 |
 | S05 | Efficient batch scanning | Planned | S04 and S10; archive/session decisions |
 | S06 | Metadata and OCR | Planned | Stable per-print assets |
-| S07 | Archive browsing and export | Planned | Metadata contract from S06 |
+| S07 | Archive browsing and export | Implemented; physical workflow validation pending | Metadata contract from S06 |
 | S08 | Front/back pairing | Planned | Optional; S04 and S05 for batch matching |
 | S09 | Reliability and packaging | Planned | Incremental fixes throughout; final release checks |
 | S11 | Guided light matching | Done | Automated checks; physical P96 repeatability validation remains S01 |
@@ -175,13 +175,17 @@ Verification / progress: not started. Build on S10's manual metadata and date-pr
 
 ### S07: Archive Browsing and Export
 
-Goal: browse existing work and create useful viewing copies outside PhotoScan.
+Goal: quickly review saved scans, record dates, and export viewing copies outside PhotoScan.
 
-- [ ] Open archives, browse assets, and distinguish originals from processed versions.
-- [ ] Export viewing copies with selected metadata embedded where supported.
-- [ ] Verify exports suitable for Apple Photos, including orientation, color, dates, and supported metadata.
+- [x] Named folder-backed projects with New/Open/Recent actions and automatic capture sessions.
+- [x] Browse saved finished prints and pending reviews across app restarts, with thumbnails, search, filters, and sorting.
+- [x] Individually revise crops; batch-edit checked metadata fields and rotate selected finished prints.
+- [x] Flat-folder selected/project export to JPEG, HEIC, and 16-bit TIFF, refusing existing filenames.
+- [x] Explicit date-filling policy for chronological sorting; preserve actual date knowledge in recorded metadata and exported descriptions.
+- [x] Track exported revisions and edits requiring re-export, independently of upload status.
+- [ ] Validate sustained physical scanning/review/export on a real collection and external archive drive.
 
-Verification / progress: not started. Exact export formats and metadata mappings remain to be specified.
+Verification / progress (2026-12-03): ProjectLibrarySmoke and LibraryModelSmoke cover saved-work reopening, sessions, pending reviews, batch editing, preserved metadata, export date policies/readback, revision tracking, collision protection, shared-frame browsing, and damaged-record isolation. FinishedOutputSmoke regression passes. Desktop build passes. An isolated native preview verified the browser, multiple selection, batch editor, and export policy dialog/chooser presentation. Destination-specific Google Photos/Immich import verification is deferred; it is not required for this initial workflow. Earlier S06/S06a notes about archive reopening describe the state before this slice. Interrupted extraction recovery remains S09.
 
 ### S08: Front/Back Pairing
 

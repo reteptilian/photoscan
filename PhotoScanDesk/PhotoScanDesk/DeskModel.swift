@@ -62,9 +62,24 @@ final class DeskModel: ObservableObject {
     private var capturePhase = ""
     @Published var busy = false
     @Published private(set) var folder: URL?
-    private let archiveSelection = ArchiveFolderSelection()
+    private let archiveSelection: ArchiveFolderSelection
     private var preparedArchive = false
     private var archiveRestoreFailed = false
+    @Published var choosingProject = false
+    @Published var project = ScanProject(name: "PhotoScan")
+    @Published var library: [LibraryEntry] = []
+    @Published var libraryProblems: [String] = []
+    @Published var libraryLoading = false
+    @Published var selectedIDs: Set<UUID> = []
+    @Published var searchText = ""
+    @Published var libraryFilter: LibraryFilter = .all
+    @Published var librarySort: LibrarySort = .capture
+    @Published var sessionFilter: UUID?
+    @Published var recentProjects: [ArchiveFolderSelection.Recent] = []
+    @Published var showExport = false
+    @Published var exportWholeProject = false
+    private var activeSession = CaptureSessionRecord(id: UUID(), startedAt: Date())
+    private var libraryGeneration = 0
     @Published var preview: NSImage?
     @Published var latestURL: URL?
     @Published var dimensions = ""
@@ -94,6 +109,10 @@ final class DeskModel: ObservableObject {
     private var pending: CaptureRequest?
     private var pendingCommand: UUID?
     private var timeout: Task<Void, Never>?
+
+    init(archiveSelection: ArchiveFolderSelection = ArchiveFolderSelection()) {
+        self.archiveSelection = archiveSelection
+    }
 
     func start() {
         ScanDiagnostics.shared.record("Desk launch: " + ScanHello.current(.desk).summary)
@@ -272,31 +291,70 @@ final class DeskModel: ObservableObject {
             archiveRestoreFailed = true
             self.error = "The saved archive folder is unavailable. Reconnect its drive or choose another folder. " + error.localizedDescription
         }
-        if folder == nil { chooseFolder() }
+        recentProjects = archiveSelection.recent
+        if folder == nil { chooseFolder() } else { refreshLibrary() }
     }
     func chooseFolder() {
-        guard !busy else { return }
+        guard !busy, !choosingProject, cropReview == nil, chartReference == nil, lightMatcher == nil else { return }
+        choosingProject = true
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true; panel.canChooseFiles = false
         panel.canCreateDirectories = true; panel.allowsMultipleSelection = false
-        panel.title = "Choose Archive Folder"
+        panel.title = "Open PhotoScan Project"
         panel.message = archiveRestoreFailed
-            ? "The saved archive folder could not be opened. Reconnect its drive or choose another folder to save your scans. PhotoScan will remember your choice."
-            : "Choose where PhotoScan saves your original captures and finished scans. This folder is required to capture photos and will be remembered next time."
-        panel.prompt = "Choose Archive"
+            ? "Reconnect the project's drive or choose another project folder."
+            : "Choose an existing archive or an empty folder. Each project keeps its original captures and finished scans together."
+        panel.prompt = "Open Project"
         panel.directoryURL = folder
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+        ScanDiagnostics.shared.record("Project chooser opening")
+        panel.begin { [weak self] response in
+            self?.choosingProject = false
+            ScanDiagnostics.shared.record("Project chooser completed: \(response == .OK ? "selected" : "cancelled")")
+            guard response == .OK, let url = panel.url else { return }
+            self?.openProject(url)
+        }
+    }
+    func newProject() {
+        guard !busy, !choosingProject, cropReview == nil, chartReference == nil, lightMatcher == nil else { return }
+        choosingProject = true
+        let panel = NSSavePanel()
+        panel.title = "New PhotoScan Project"; panel.prompt = "Create Project"
+        panel.nameFieldStringValue = "My old prints"
+        panel.message = "Choose a name and location for a new project folder."
+        panel.begin { [weak self] response in
+            self?.choosingProject = false
+            guard response == .OK, let url = panel.url else { return }
+            do {
+                // Never replace or adopt an existing directory through New Project.
+                try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+                self?.openProject(url)
+            } catch { self?.error = error.localizedDescription }
+        }
+    }
+    private func openProject(_ url: URL) {
+        ScanDiagnostics.shared.record("Project folder validation starting")
+        defer { ScanDiagnostics.shared.record("Project folder validation completed") }
         do {
             try archiveSelection.select(url)
-            archiveRestoreFailed = false
-            if folder?.standardizedFileURL != url.standardizedFileURL {
-                flatField = nil; grayBalance = nil; chartReference = nil
-                calibrationNotice = "Archive folder changed. Capture new gray-balance and flat-field references."
-            }
-            folder = url; error = nil
-        } catch {
-            self.error = "Could not use this archive folder. Choose a folder you can read and write. " + error.localizedDescription
+            adoptProject(url)
+        } catch { self.error = "Could not open project. " + error.localizedDescription }
+    }
+    func openRecent(_ item: ArchiveFolderSelection.Recent) {
+        guard !busy, !choosingProject, cropReview == nil, chartReference == nil, lightMatcher == nil else { return }
+        do { adoptProject(try archiveSelection.selectRecent(item)) }
+        catch { self.error = "Project unavailable. Reconnect its drive or use Open Project. " + error.localizedDescription }
+    }
+    private func adoptProject(_ url: URL) {
+        archiveRestoreFailed = false
+        if folder?.resolvingSymlinksInPath().standardizedFileURL != url.resolvingSymlinksInPath().standardizedFileURL {
+            flatField = nil; grayBalance = nil; chartReference = nil
+            calibrationNotice = "Project changed. Capture new gray-balance and flat-field references."
+            activeSession = CaptureSessionRecord(id: UUID(), startedAt: Date())
+            clearSelectedAsset(); selectedIDs = []; library = []; sessionFilter = nil
+            searchText = ""; libraryFilter = .all
         }
+        folder = url; error = nil; recentProjects = archiveSelection.recent
+        refreshLibrary()
     }
     func capture() {
         guard canCapture else { return }
@@ -340,6 +398,7 @@ final class DeskModel: ObservableObject {
         let reference = referenceCapture
         let chart = chartCapture
         let profile = !scanWithoutCalibration && !reference && !chart ? flatField : nil
+        let session = activeSession
         let balance = !scanWithoutCalibration && !reference && !chart ? grayBalance : nil
         processing = true; finish()
         status = reference ? "Building flat field" : "Saving and processing"
@@ -350,7 +409,9 @@ final class DeskModel: ObservableObject {
                         return .success((nil, try ScanArchive.saveReference(info, data: image, folder: folder), nil))
                     }
                     if chart { return .success((nil, nil, try GrayChartPreview.make(image))) }
-                    return .success((try ScanArchive.save(info, data: image, folder: folder, profile: profile, grayBalance: balance), nil, nil))
+                    try ProjectLibrary.beginSession(folder, session: session)
+                    let url = try ScanArchive.save(info, data: image, folder: folder, profile: profile, grayBalance: balance, sessionID: session.id)
+                    return .success((url, nil, try? GrayChartPreview.make(image)))
                 } catch { return .failure(error) }
             }.value
             processing = false; finish()
@@ -366,8 +427,10 @@ final class DeskModel: ObservableObject {
                     assetURL = url; latestURL = nil; finishedPreview = nil; finishedDimensions = ""
                     document = DocumentMetadata(); previewMode = .finished
                     extractedAssets = []
-                    preview = NSImage(data: image); dimensions = "\(info.width) x \(info.height)"
+                    preview = chartPreview.map { NSImage(cgImage: $0, size: .zero) }; dimensions = "\(info.width) x \(info.height)"
                     status = "Source saved; crop review pending"
+                    libraryFilter = .all; searchText = ""; sessionFilter = nil
+                    selectedIDs = [info.request.assetID]; refreshLibrary()
                     detectPrint()
                 }
             case .failure(let failure):
@@ -402,10 +465,9 @@ final class DeskModel: ObservableObject {
         }
     }
     func selectExtracted(_ url: URL) {
-        guard !busy, let manifest = try? ScanArchive.read(url), let final = manifest.finished else { return }
-        assetURL = url; latestURL = url.appendingPathComponent(final.filename)
-        finishedPreview = NSImage(contentsOf: latestURL!); previewMode = .finished
-        document = manifest.document; finishedDimensions = "\(final.width) x \(final.height)"
+        guard !busy, let id = UUID(uuidString: url.lastPathComponent) else { return }
+        selectedIDs = [id]
+        loadAsset(url)
     }
     func extractPrints(_ boundaries: [PrintBoundary]) {
         guard !busy, let review = cropReview, !review.isRevision else { return }
@@ -419,7 +481,7 @@ final class DeskModel: ObservableObject {
             case .success(let assets):
                 extractedAssets = assets; count += assets.count
                 if let first = assets.first { selectExtracted(first) }
-                cropReview = nil; status = "\(assets.count) prints saved"
+                cropReview = nil; refreshLibrary(); status = "\(assets.count) prints saved"
             case .failure(let failure):
                 error = failure.localizedDescription; status = "Extraction failed; source preserved"
             }
@@ -429,6 +491,7 @@ final class DeskModel: ObservableObject {
     func skipCrop() { publish(crop: nil, review: true) }
     func saveMetadata(_ draft: DocumentMetadata) { publish(metadata: draft) }
     func rotate() {
+        if selectedIDs.count > 1 { editSelected(rotation: true); return }
         guard let assetURL, let manifest = try? ScanArchive.read(assetURL) else { return }
         publish(turns: manifest.recipe.quarterTurns + 1)
     }
@@ -448,29 +511,13 @@ final class DeskModel: ObservableObject {
             switch result {
             case .success(let url):
                 if latestURL == nil { count += 1 }
-                latestURL = url; finishedPreview = NSImage(contentsOf: url); previewMode = .finished
+                latestURL = url; previewMode = .finished
                 if let manifest = try? ScanArchive.read(assetURL), let final = manifest.finished {
                     document = manifest.document; finishedDimensions = "\(final.width) x \(final.height)"
                 }
-                cropReview = nil; showMetadata = false; status = "Finished scan saved"
+                cropReview = nil; showMetadata = false; refreshLibrary(); status = "Finished scan saved"
+                loadAsset(assetURL)
             case .failure(let failure): error = failure.localizedDescription; status = latestURL == nil ? "Source saved; finish pending" : "Previous finished revision preserved"
-            }
-        }
-    }
-    func export(_ type: UTType) {
-        guard !busy, let assetURL, let latestURL else { return }
-        let panel = NSSavePanel(); panel.allowedContentTypes = [type]
-        panel.nameFieldStringValue = latestURL.deletingPathExtension().lastPathComponent + (type == .jpeg ? ".jpg" : ".tiff")
-        guard panel.runModal() == .OK, let destination = panel.url else { return }
-        busy = true; processing = true; error = nil
-        Task {
-            let result = await Task.detached { () -> Result<Void, Error> in
-                Result { try ScanArchive.export(asset: assetURL, to: destination, type: type) }
-            }.value
-            processing = false; finish()
-            switch result {
-            case .success: status = "Export saved"
-            case .failure(let failure): error = failure.localizedDescription
             }
         }
     }
@@ -505,5 +552,164 @@ final class DeskModel: ObservableObject {
     func name(_ camera: NWBrowser.Result) -> String {
         if case .service(let name, _, _, _) = camera.endpoint { return name }
         return String(describing: camera.endpoint)
+    }
+}
+
+extension DeskModel {
+    var selectedEntries: [LibraryEntry] { library.filter { selectedIDs.contains($0.id) }.sorted { $0.manifest.index < $1.manifest.index } }
+    var editableSelection: Bool { !selectedEntries.isEmpty && selectedEntries.allSatisfy { !$0.pending } }
+    var visibleEntries: [LibraryEntry] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return library.filter { entry in
+            let doc = entry.manifest.document
+            let matchesQuery = query.isEmpty || ([entry.title, doc.notes, doc.date, String(entry.manifest.index)] + doc.labels + doc.people)
+                .joined(separator: " ").localizedCaseInsensitiveContains(query)
+            let matchesFilter: Bool
+            switch libraryFilter {
+            case .all: matchesFilter = true
+            case .review: matchesFilter = entry.pending
+            case .undated: matchesFilter = doc.date.isEmpty
+            case .export: matchesFilter = entry.needsExport
+            }
+            return matchesQuery && matchesFilter && (sessionFilter == nil || entry.manifest.sessionID == sessionFilter)
+        }.sorted { a, b in
+            switch librarySort {
+            case .capture:
+                if a.manifest.capture.capturedAt != b.manifest.capture.capturedAt { return a.manifest.capture.capturedAt > b.manifest.capture.capturedAt }
+            case .original:
+                let left = a.manifest.document.date, right = b.manifest.document.date
+                if left != right { return right.isEmpty || (!left.isEmpty && left < right) }
+            case .index: break
+            }
+            return a.manifest.index < b.manifest.index
+        }
+    }
+    func refreshLibrary() {
+        guard let folder else { return }
+        libraryGeneration += 1
+        let generation = libraryGeneration
+        libraryLoading = true
+        Task {
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { try ProjectLibrary.entries(folder) }
+            }.value
+            guard generation == libraryGeneration, self.folder == folder else { return }
+            libraryLoading = false
+            switch result {
+            case .success(let (project, entries, problems)):
+                self.project = project; library = entries; libraryProblems = problems
+                count = entries.filter { !$0.pending }.count
+                selectedIDs.formIntersection(Set(entries.map(\.id)))
+            case .failure(let failure):
+                library = []; libraryProblems = [failure.localizedDescription]
+            }
+        }
+    }
+    func renameProject(_ name: String) {
+        guard !busy, let folder else { return }
+        do { try ProjectLibrary.rename(folder, name: name); refreshLibrary() }
+        catch { self.error = error.localizedDescription }
+    }
+    private func clearSelectedAsset() {
+        assetURL = nil; latestURL = nil; preview = nil; finishedPreview = nil
+        dimensions = ""; finishedDimensions = ""; document = DocumentMetadata(); extractedAssets = []
+    }
+    func selectionChanged() {
+        guard !busy, cropReview == nil else { return }
+        error = nil
+        showCaptureSetup = false
+        if let assetURL, selectedEntries.contains(where: { $0.url == assetURL }) { return }
+        guard let entry = selectedEntries.first else { clearSelectedAsset(); return }
+        loadAsset(entry.url)
+    }
+    private func loadAsset(_ url: URL) {
+        guard !busy else { return }
+        busy = true; processing = true
+        clearSelectedAsset()
+        Task {
+            let result = await Task.detached(priority: .userInitiated) {
+                Result { () -> (ScanManifest, CGImage, CGImage?) in
+                    let manifest = try ScanArchive.read(url)
+                    let source = try ProjectLibrary.thumbnail(ScanArchive.sourceURL(manifest, asset: url), pixels: 1600)
+                    let final = try manifest.finished.map { try ProjectLibrary.thumbnail(url.appendingPathComponent($0.filename), pixels: 1600) }
+                    return (manifest, source, final)
+                }
+            }.value
+            processing = false; finish()
+            switch result {
+            case .success(let (manifest, source, final)):
+                guard selectedIDs.contains(manifest.assetID) else { clearSelectedAsset(); return }
+                assetURL = url; document = manifest.document; previewMode = .finished
+                preview = NSImage(cgImage: source, size: .zero)
+                dimensions = "\(manifest.capture.width) x \(manifest.capture.height)"
+                if let output = manifest.finished, let final {
+                    latestURL = url.appendingPathComponent(output.filename)
+                    finishedPreview = NSImage(cgImage: final, size: .zero)
+                    finishedDimensions = "\(output.width) x \(output.height)"
+                }
+            case .failure(let failure): error = "Could not open scan. " + failure.localizedDescription
+            }
+        }
+    }
+    func editSelected(patch: MetadataPatch? = nil, rotation: Bool = false) {
+        guard !busy, editableSelection else { return }
+        let entries = selectedEntries
+        busy = true; processing = true; error = nil; status = "Updating \(entries.count) scans"
+        Task {
+            let result = await Task.detached(priority: .userInitiated) { () -> (Int, String?) in
+                var completed = 0
+                do {
+                    // Validate every metadata patch before beginning any rendering.
+                    if let patch { for entry in entries { _ = try patch.applying(to: entry.manifest.document) } }
+                    for entry in entries {
+                        let current = try ScanArchive.read(entry.url)
+                        var recipe = current.recipe
+                        if rotation { recipe.quarterTurns += 1 }
+                        _ = try ScanArchive.regenerate(asset: entry.url,
+                            document: try patch?.applying(to: current.document), recipe: recipe)
+                        completed += 1
+                    }
+                    return (completed, nil)
+                } catch { return (completed, error.localizedDescription) }
+            }.value
+            processing = false; finish()
+            refreshLibrary()
+            if let problem = result.1 { error = "Updated \(result.0) of \(entries.count) scans. " + problem }
+            else { showMetadata = false }
+            status = "Updated \(result.0) of \(entries.count) scans"
+            if let url = assetURL { loadAsset(url) }
+        }
+    }
+    func beginExport(all: Bool) {
+        exportWholeProject = all; showExport = true
+    }
+    var exportEntries: [LibraryEntry] {
+        (exportWholeProject ? library : selectedEntries).filter { !$0.pending }.sorted { $0.manifest.index < $1.manifest.index }
+    }
+    func exportBatch(type: UTType, policy: ExportDatePolicy) {
+        guard !busy, let folder, !exportEntries.isEmpty else { return }
+        let entries = exportEntries
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true; panel.canChooseFiles = false; panel.canCreateDirectories = true
+        panel.title = "Export \(entries.count) scans"; panel.prompt = "Export Here"
+        panel.message = "Choose a folder outside the PhotoScan project. Existing files will not be replaced."
+        panel.begin { [weak self] response in
+            guard let self, response == .OK, let destination = panel.url else { return }
+            let root = folder.resolvingSymlinksInPath().standardizedFileURL.path
+            let target = destination.resolvingSymlinksInPath().standardizedFileURL.path
+            guard target != root, !target.hasPrefix(root + "/") else {
+                self.error = "Choose an export folder outside the project so exports can be kept separately."; return
+            }
+            self.showExport = false; self.busy = true; self.processing = true; self.error = nil
+            self.status = "Exporting \(entries.count) scans"
+            Task {
+                let result = await Task.detached(priority: .userInitiated) {
+                    ProjectLibrary.exportBatch(entries, to: destination, type: type, policy: policy)
+                }.value
+                self.processing = false; self.finish(); self.refreshLibrary()
+                self.status = "Exported \(result.0) of \(entries.count) scans"
+                if let problem = result.1 { self.error = "Exported \(result.0) of \(entries.count) scans. " + problem }
+            }
+        }
     }
 }

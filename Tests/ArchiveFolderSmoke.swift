@@ -42,6 +42,14 @@ struct ArchiveFolderSmoke {
         let switched = try ArchiveFolderSelection(defaults: defaults).restore()!
         precondition(switched.standardizedFileURL == second.standardizedFileURL)
 
+        let recents = ArchiveFolderSelection(defaults: defaults).recent
+        precondition(recents.count == 2 && recents[0].name == "Second")
+        let recentSelection = ArchiveFolderSelection(defaults: defaults)
+        let reopened = try recentSelection.selectRecent(recents[1])
+        precondition(reopened.standardizedFileURL == first.standardizedFileURL)
+        precondition(recentSelection.recent.count == 2, "Reopening must not duplicate recent projects")
+        try recentSelection.select(second)
+
         let bookmark = defaults.data(forKey: ArchiveFolderSelection.bookmarkKey)!
         let file = root.appendingPathComponent("Not a folder")
         try Data().write(to: file)

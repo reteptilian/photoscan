@@ -8,13 +8,13 @@ PhotoScan remotely captures one or several prints on an iPhone, preserves the ca
 
 1. Open each Xcode project. Run PhotoScanCamera on a physical iPhone and PhotoScanDesk on the Mac.
 2. Allow Camera and Local Network access. Keep the iPhone app in the foreground with both devices on the same Wi-Fi network.
-3. On the Mac, the first launch asks you to choose an Archive Folder for originals and finished scans. PhotoScan remembers this folder across exits and restarts; use Archive Folder to change it. If the saved folder is unavailable (for example, an unplugged drive), PhotoScan asks you to select it again or choose another folder. Cancel leaves a setup message with a Choose Archive Folder button. Then choose the phone from Cameras.
+3. On the Mac, open an existing archive folder as a project, or use **Project → New Project** to create one. A project is a large scanning effort, such as “Mom’s old photos”; no subject folders are required. PhotoScan reopens the last project and keeps up to ten recent project folders. If its drive is unavailable, reconnect it or open another project. Then choose the phone from Cameras.
 4. Press **Capture**. If setup is incomplete, PhotoScan opens **Prepare to Scan** at the exact next prerequisite: archive folder, camera connection, light matching, gray balance, then flat field. Completed steps remain available after cancelling the guide. After calibration, replace the reference with your photos and press **Capture Photo**. Later presses of Capture scan immediately while calibration remains valid. The source is saved first and print boundary review opens automatically. Review every numbered suggestion, select a print to adjust its corners, Add Print for missed detections, and Remove false suggestions. Extract Prints saves each accepted boundary as an individual asset; overlapping boundaries must be adjusted or removed first. Explicit Skip Crop publishes the full frame. Cancel leaves the frame pending; Review Prints reopens review, and Skip Crop Review publishes the full frame.
-5. After extraction, use the Print picker to select an individual finished scan. Review Prints adjusts that print’s existing crop. Metadata, rotation, preview, Finder, and exports apply to the selected print.
-6. Edit Metadata to add the original document date, title, description, labels, and people. Rotate Right changes the finished orientation. Accepted changes regenerate the finished image from the source.
-7. Finished is the default preview. Source explicitly compares the untouched camera image. Show in Finder always reveals the finished HEIC; Reveal Source opens the camera source. Export offers JPEG and 16-bit TIFF without replacing existing files.
+5. Use the thumbnail browser to select finished prints or earlier unfinished captures, including after restarting the app. Review Prints resumes an unfinished capture or adjusts a selected finished print’s crop. Completed source frames are represented by their individual prints. Source and Finder actions apply to the previewed print.
+6. Edit Metadata adds the original document date, title, description, labels, and people. Command-click or Shift-click to select multiple prints; batch metadata editing replaces only checked fields. Rotate Right applies to the selected finished prints. Accepted changes regenerate finished images from their preserved sources. Keyboard shortcuts: Command-I for metadata, Command-] for rotation; use the list’s arrow keys to move between scans.
+7. Finished is the default preview. Source compares the untouched camera image. Show in Finder reveals the internal finished HEIC; Reveal Source opens the shared camera source. Use **Export Selected** or **Export Project** for flat-folder JPEG, HEIC, or 16-bit TIFF copies outside the project, with the date policy described below. Pending reviews are excluded. Existing export files are never replaced.
 
-A pending scan has no finished preview or finished Finder action. If processing fails, the source remains saved. If regeneration fails, the previous finished preview, filename, and manifest remain valid. A pending scan cannot currently be reopened after app restart through the UI; archive browsing is S07.
+A pending scan has no finished preview or finished Finder action. If processing fails, the source remains saved. If regeneration fails, the previous finished preview, filename, and manifest remain valid. Reopen pending captures from **Needs review** in the browser, then choose **Review Prints**.
 
 ## Archive and Names
 
@@ -22,6 +22,8 @@ A pending scan has no finished preview or finished Finder action. If processing 
 <archive>/
   .archive.lock
   .next-index.json
+  .photoscan-project.json       # friendly name and automatic capture sessions
+  .photoscan-exports.json       # last exported revision, format, policy, and time
   <asset UUID>/
     unknown-date_000001.heic
     metadata.json
@@ -45,13 +47,33 @@ An archive-wide advisory process lock serializes writers. The allocator persists
 
 Schema 2 metadata.json is authoritative. It records the UUID, stable index, capture/scan timestamp and camera settings, relative source relationship, document fields (including partial/uncertain dates and people), accepted recipe, complete calibration profiles with reference provenance, crop corners, quarter-turn rotation, and finished dimensions/revision/filename. The recipe keeps the calibration used at capture time; clearing or replacing an active calibration affects subsequent captures. Extracted prints carry sourceAssetID pointing to the captured UUID directory, with sourceFile relative to that shared frame. The frame records extractedAssetIDs and retains the camera bytes once; children have their own UUIDs, indices, metadata, recipes, and finished HEICs, with no sources/ copies. Keep the shared frame directory with its children. Its reserved index is not used for a finished print after extraction.
 
-Supported embedded metadata: IPTC ObjectName (title), CaptionAbstract (description/notes), Keywords (labels). EXIF DateTimeOriginal is written only when both an exact original day and original time are supplied. Day-only, partial, and approximate dates remain in metadata.json without an invented midnight. ImageIO dropped standalone IPTC DateCreated in the HEIC readback test, so this field is not treated as a supported embedding. No camera scan datetime is copied into the finished image's original-date fields. People and uncertainty remain in JSON. Metadata is read back and verified before publication, including removal of a previously supplied original datetime.
+For internal finished HEICs, supported embedded metadata: IPTC ObjectName (title), CaptionAbstract (description/notes), Keywords (labels). EXIF DateTimeOriginal is written only when both an exact original day and original time are supplied. Day-only, partial, and approximate dates remain in metadata.json without an invented midnight. ImageIO dropped standalone IPTC DateCreated in the HEIC readback test, so this field is not treated as a supported embedding. No camera scan datetime is copied into the finished image's original-date fields. People and uncertainty remain in JSON. Metadata is read back and verified before publication, including removal of a previously supplied original datetime.
 
 Processing decodes the oriented source into a floating-point linear-light pipeline, applies flat field, gray balance, perspective crop/edge trim, and rotation, then rasterizes once at 16-bit precision and encodes once per revision. The tested macOS HEIC encoder produces **10-bit** output from this input; JPEG is a lossy compatibility export and TIFF retains 16 bits. Exports also render from the source and accepted recipe rather than recompressing the finished HEIC.
 
 Regeneration copies the asset into a hidden staging directory, renders and verifies the image and metadata there, then atomically swaps the entire asset directory with macOS `RENAME_SWAP`. The previous directory is removed only after a successful swap. Readers see a complete previous or new revision; failure leaves the previous directory intact. This requires a filesystem supporting atomic directory exchange (verified on the local filesystem; external/network archive volumes are unverified). A failed exchange preserves the previous revision. Interrupted staging directories may remain hidden; crash cleanup and power-loss durability are future reliability work. Do not modify an archive concurrently using software that ignores its lock.
 
 Prototype archives are unsupported. Use a new archive folder; there is no migration, compatibility reader, or deletion of old user files.
+
+## Projects, Review, and Export
+
+The browser searches titles, notes, labels, people, dates, and scan numbers. Filter by Needs review, Missing dates, or Needs export; sort by newest capture, original date (unknown dates last), or stable scan number. New captures are grouped automatically into a session per app launch/project opening. Session grouping does not move images into subfolders. Existing captures without a session remain visible under All sessions. The project name defaults to its folder name and can be changed through Project → Rename Project without renaming asset directories.
+
+Archive records and orientation-correct previews are loaded in background work. Sidebar thumbnails are limited to 180 pixels and selected previews to 1,600 pixels; originals remain full resolution. Individual unreadable records appear in the browser’s issues list without hiding healthy scans. Project → Show Project Folder in Finder is separate from opening/changing a project. Folder chooser presentation is asynchronous and logs presentation/completion and validation; the physical-testing chooser delay is not yet diagnosed.
+
+Export offers three explicit original-timestamp policies:
+
+- **Only exact recorded timestamps:** embed EXIF DateTimeOriginal only if the recorded date includes an exact day and time.
+- **Fill with start of year / month:** use January 1 for a year-only date, or the first for a year/month date. Missing time becomes noon.
+- **Fill with middle of year / month** (initial default): use July 1 for a year-only date, or the 15th for a year/month date. Missing time becomes noon.
+
+An unknown year stays undated under every policy. Exact recorded day/time values are preserved. PhotoScan remembers your policy choice. Export filenames use the exported original date and stable scan number (for example, `1978-07-01_000042.jpg`). The timestamp has no invented timezone. No scan/capture date is substituted for an unknown original date.
+
+Exported descriptions retain your notes and append the actual date knowledge and any assigned sorting timestamp when the recorded date lacks an exact timestamp or is approximate. For example, “Original date knowledge: approximately 1978. Month, day, and time unknown. Sorting timestamp: 1978:07:01 12:00:00, assigned during export …”. This text is generated from the recorded metadata each time; it does not accumulate in your notes. Recorded metadata and internal finished files remain unchanged by export. Exported JPEG, HEIC, and TIFF metadata are read back and verified; Google Photos/Immich import behavior is not independently verified.
+
+Export history marks the saved revision as Exported, and subsequent edits as Changed since export. It does not track uploads, verify that an export still exists, or confirm remote backups. Exports are ordinary independent files; the project holds the original camera frames and editable recipes. Keep those project files while you need to redo crops. There is no automatic project deletion or upload integration.
+
+Batch edits and exports run sequentially with a completed count on failure; already completed files remain valid. Export preflight checks all destination filenames before writing. To export changed scans again, choose a new destination folder or move existing exports first. The archive process lock protects individual publications; a whole batch is not a single transaction. Crash recovery remains S09.
 
 ## Capture and Camera Settings
 
@@ -63,7 +85,7 @@ The Mac shows ISO, exposure, focus, white balance temperature/tint, and requeste
 
 Capture metadata records a device settings snapshot, including white balance gains. Optional photoISO and photoExposureSeconds come from the processed photo's EXIF and can differ from preview readings. Focus and white balance are device values. Locking uses AVFoundation's [device configuration API](https://developer.apple.com/documentation/avfoundation/avcapturedevice/lockforconfiguration/); exposure readings use [capture metadata](https://developer.apple.com/documentation/avfoundation/avcapturephoto/metadata).
 
-Local TCP has no authentication or encryption; use a trusted network. Pairing and retryable delivery are future work. Folder selection lasts for the app session. A physical iPhone is required for capture/discovery validation.
+Local TCP has no authentication or encryption; use a trusted network. Pairing and retryable delivery are future work. The selected project is remembered across app launches. A physical iPhone is required for capture/discovery validation.
 
 For wireless testing after USB installation, stop the iPhone run in Xcode, unplug, launch PhotoScanCamera from the Home Screen, and then select it on the Mac. Start a fresh PhotoScan connection after changing network routes. The app uses TCP/Bonjour independently of Xcode’s debugger. Repeated `NECP_CLIENT_ACTION_ADD_FLOW [17: File exists]` / `Failed to create connection from listener` messages indicate an OS-level network-flow setup failure; the logs alone do not establish its cause. Both ordinary Wi-Fi and AWDL failures were observed during physical testing. If a fresh standalone launch still has those errors, restarting the phone is a useful way to test whether stale OS network state is involved.
 
@@ -104,7 +126,7 @@ The app cannot detect a physically moved light/card/polarizer or a changed light
 
 Detection combines [Vision document segmentation](https://developer.apple.com/documentation/vision/vndetectdocumentsegmentationrequest) with [rectangle detection](https://developer.apple.com/documentation/vision/vndetectrectanglesrequest), showing up to eight suggestions after consolidation. Substantially smaller candidates (area below 75% of an enclosing candidate) at least 90% contained within a larger boundary are suppressed as interior details. Near-duplicate rectangles (intersection over union at least 75%) compete by Vision confidence; ties retain detector order, with document segmentation considered first. Confidence is a heuristic, not a calibrated probability of print-edge accuracy, especially across different detectors. Ambiguous partial overlaps remain for review. Frames, chart patches, or background edges may still be detected; review is required. With no detection, the manual starting box is explicitly identified. All suggestions are shown together; select a numbered print or use the picker to drag its four handles. Add Print supplies manual starting handles for a missed detection. Remove discards a false suggestion. Empty, invalid, or overlapping selections block extraction; touching edges are allowed.
 
-The cached 1,600-pixel review image includes the accepted calibration but no crop or rotation. Acceptance renders the full-resolution source through the same calibration recipe and [perspective correction](https://developer.apple.com/documentation/coreimage/ciperspectivecorrection). Each edge trims inward by 2.5% of the shorter rectified side, rounded up, favoring a small loss of print over visible background/shadows. Recorded corners describe the boundary before trim. Crossed or out-of-image corners are rejected. Each reviewed boundary produces a separate finished print linked to the shared full-resolution frame. Extraction stages and verifies every output before publishing under the archive lock; a failed render or write rolls back the batch and leaves review open for retry. Repeated extraction of a completed frame is rejected. After extraction, the Print picker selects each result for individual editing. Batch publication is not atomic across all child directories: process termination during publication can leave orphan children; crash recovery remains S09. Results from earlier captures and cancelled reviews cannot yet be reopened after restart in the UI (S07).
+The cached 1,600-pixel review image includes the accepted calibration but no crop or rotation. Acceptance renders the full-resolution source through the same calibration recipe and [perspective correction](https://developer.apple.com/documentation/coreimage/ciperspectivecorrection). Each edge trims inward by 2.5% of the shorter rectified side, rounded up, favoring a small loss of print over visible background/shadows. Recorded corners describe the boundary before trim. Crossed or out-of-image corners are rejected. Each reviewed boundary produces a separate finished print linked to the shared full-resolution frame. Extraction stages and verifies every output before publishing under the archive lock; a failed render or write rolls back the batch and leaves review open for retry. Repeated extraction of a completed frame is rejected. After extraction, the browser selects the first result; select other prints for individual or batch editing. Batch publication is not atomic across all child directories: process termination during publication can leave orphan children; crash recovery remains S09. Results from earlier captures and cancelled reviews can be reopened from the project browser after restart.
 
 ## Verification
 
@@ -155,7 +177,7 @@ swiftc -module-cache-path /tmp/photoscan-module-cache -parse-as-library Shared/S
 /tmp/photoscan-connection-smoke
 
 # Repeat with FlatFieldSmoke, GrayBalanceSmoke, PrintCropSmoke, MultiPrintSmoke, or FinishedOutputSmoke.
-swiftc -module-cache-path /tmp/photoscan-module-cache -parse-as-library Shared/ScanProtocol.swift PhotoScanDesk/PhotoScanDesk/{FlatField,GrayBalance,PrintCrop,ScanArchive}.swift Tests/FinishedOutputSmoke.swift -o /tmp/photoscan-finished-smoke
+swiftc -module-cache-path /tmp/photoscan-module-cache -parse-as-library Shared/ScanProtocol.swift PhotoScanDesk/PhotoScanDesk/{FlatField,GrayBalance,PrintCrop,ScanArchive,ProjectLibrary}.swift Tests/FinishedOutputSmoke.swift -o /tmp/photoscan-finished-smoke
 /tmp/photoscan-finished-smoke
 ```
 
@@ -164,3 +186,17 @@ MultiPrintSmoke covers two-print detection, confidence selection between near du
 FinishedOutputSmoke covers pending publication, JPEG/HEIC source preservation, embedded metadata readback/removal, unknown/partial/approximate/exact dates, repeated date changes, rotation, invalid recipes, blocked writes, existing-name rejection, duplicate indices/IDs, concurrent allocation in fresh processes, JPEG export, and 16-bit TIFF export. Calibration/crop tests cover combined processing, perspective dimensions, orientation, trim, and failed revision preservation.
 
 Physical iPhone capture, real-print crop accuracy, calibration accuracy, and Apple Photos import of finished metadata remain S01 validation work. Both apps build and synthetic checks pass; this is distinct from physical verification.
+
+ProjectLibrarySmoke checks project/session persistence, metadata patches, automatic timestamp filling, unknown/exact dates, preserved date knowledge and notes, JPEG/HEIC/TIFF metadata readback, unchanged archive manifests, bounded thumbnails, export status after edits, batch destination collisions, shared-frame browsing, and damaged-record isolation:
+
+```sh
+swiftc -module-cache-path /tmp/photoscan-module-cache -parse-as-library Shared/ScanProtocol.swift PhotoScanDesk/PhotoScanDesk/{FlatField,GrayBalance,PrintCrop,ScanArchive,ProjectLibrary}.swift Tests/ProjectLibrarySmoke.swift -o /tmp/photoscan-library-smoke
+/tmp/photoscan-library-smoke
+```
+
+LibraryModelSmoke checks browser restoration, selecting finished and pending scans, independent batch metadata/rotation, validation errors, resuming a pending scan, search/filter behavior, and clearing the selection on project switch. It uses isolated temporary archives and defaults, and requires macOS bookmark/image services:
+
+```sh
+swiftc -module-cache-path /tmp/photoscan-module-cache -parse-as-library Shared/ScanProtocol.swift Shared/LightMeasurement.swift PhotoScanDesk/PhotoScanDesk/{FlatField,GrayBalance,PrintCrop,ScanArchive,ProjectLibrary,ArchiveFolderSelection,DeskModel,CaptureSetup,GrayChartPreview,LightMatchController}.swift Tests/LibraryModelSmoke.swift -o /tmp/photoscan-library-model-smoke
+/tmp/photoscan-library-model-smoke
+```

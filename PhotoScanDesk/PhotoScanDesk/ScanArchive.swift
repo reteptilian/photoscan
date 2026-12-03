@@ -55,6 +55,7 @@ struct ScanManifest: Codable, Sendable {
     let index: Int
     let capture: CaptureInfo
     let sourceFile: String
+    var sessionID: UUID?
     var sourceAssetID: UUID?
     var extractedAssetIDs: [UUID]?
     var document = DocumentMetadata()
@@ -182,7 +183,7 @@ enum ScanArchive {
         try writeJSON(next + 1, to: counter)
         return next
     }
-    static func save(_ info: CaptureInfo, data: Data, folder: URL, profile: FlatFieldProfile?, grayBalance: GrayBalanceProfile? = nil) throws -> URL {
+    static func save(_ info: CaptureInfo, data: Data, folder: URL, profile: FlatFieldProfile?, grayBalance: GrayBalanceProfile? = nil, sessionID: UUID? = nil) throws -> URL {
         guard ["heic", "jpg"].contains(info.fileExtension), !data.isEmpty,
               let image = CGImageSourceCreateWithData(data as CFData, nil),
               CGImageSourceCreateImageAtIndex(image, 0, nil) != nil else { throw FlatFieldError.invalidImage }
@@ -197,7 +198,7 @@ enum ScanArchive {
                 let source = "sources/capture." + info.fileExtension
                 try data.write(to: staging.appendingPathComponent(source), options: .atomic)
                 let manifest = ScanManifest(assetID: info.request.assetID, index: index, capture: info,
-                    sourceFile: source, recipe: ProcessingRecipe(flatField: profile, grayBalance: grayBalance))
+                    sourceFile: source, sessionID: sessionID, recipe: ProcessingRecipe(flatField: profile, grayBalance: grayBalance))
                 try writeJSON(manifest, to: staging.appendingPathComponent("metadata.json"))
             }
         }
@@ -226,7 +227,7 @@ enum ScanArchive {
                     var recipe = original.recipe
                     recipe.crop = boundary; recipe.cropReviewed = true
                     var child = ScanManifest(assetID: id, index: index, capture: original.capture,
-                        sourceFile: original.sourceFile, sourceAssetID: original.assetID,
+                        sourceFile: original.sourceFile, sessionID: original.sessionID, sourceAssetID: original.assetID,
                         document: original.document, recipe: recipe)
                     let directory = staging.appendingPathComponent(id.uuidString)
                     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -342,16 +343,20 @@ enum ScanArchive {
             return asset.appendingPathComponent(name)
         }
     }
-    static func export(asset: URL, to destination: URL, type: UTType) throws {
-        guard [.jpeg, .tiff].contains(type) else { throw ArchiveError.encoding }
+    static func export(asset: URL, to destination: URL, type: UTType, datePolicy: ExportDatePolicy = .knownOnly) throws {
+        guard [.heic, .jpeg, .tiff].contains(type) else { throw ArchiveError.encoding }
         try locked(asset.deletingLastPathComponent()) {
             let manifest = try read(asset)
             guard manifest.finished != nil else { throw ArchiveError.pending }
+            var records = try ProjectLibrary.receipts(asset.deletingLastPathComponent())
             let staging = destination.deletingLastPathComponent().appendingPathComponent(".export-" + UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: staging) }
-            _ = try encode(rendered(manifest, asset: asset), document: manifest.document, to: staging, type: type)
+            _ = try encode(rendered(manifest, asset: asset), document: try datePolicy.document(manifest.document), to: staging, type: type)
             // moveItem refuses an existing destination, including a race with another writer.
             try FileManager.default.moveItem(at: staging, to: destination)
+            records[manifest.assetID.uuidString] = ExportReceipt(revision: manifest.finished!.revision,
+                exportedAt: Date(), format: type.identifier, datePolicy: datePolicy)
+            try writeJSON(records, to: asset.deletingLastPathComponent().appendingPathComponent(".photoscan-exports.json"))
         }
     }
 }
