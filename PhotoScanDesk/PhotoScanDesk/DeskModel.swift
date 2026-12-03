@@ -8,6 +8,7 @@ import UniformTypeIdentifiers
 struct ChartReference: Identifiable {
     let info: CaptureInfo
     let data: Data
+    let preview: CGImage
     var id: UUID { info.request.assetID }
 }
 enum ScanPreview: String, CaseIterable { case finished = "Finished", original = "Source" }
@@ -26,25 +27,33 @@ final class DeskModel: ObservableObject {
     @Published var connected = false
     @Published var supportsLightMatching = false
     @Published var lightMatcher: LightMatchController?
-    @Published private(set) var needsMatchedCalibration = false
+    @Published var showCaptureSetup = false
+    // Deliberately not persisted: every launch defaults to calibrated scanning.
+    @Published var scanWithoutCalibration = false
+    @Published var calibrationNotice: String?
     private var matchedSettings: CameraSettings?
     private var settingsCompletion: ((Result<CameraSettings, Error>) -> Void)?
+    var captureSetup: CaptureSetup {
+        CaptureSetup(hasArchive: folder != nil, connected: connected, supportsSettings: supportsSettings,
+            supportsCalibration: supportsCalibration, supportsLightMatching: supportsLightMatching,
+            hasSettings: settings != nil, locked: settings?.locked == true,
+            lightsMatched: matchedSettings != nil, hasGray: grayBalance != nil, hasFlat: flatField != nil,
+            withoutCalibration: scanWithoutCalibration)
+    }
     var canCalibrate: Bool {
         connected && supportsCalibration && !busy && folder != nil && settings?.locked == true
-            && lightMatcher == nil && (!needsMatchedCalibration || matchedSettings != nil)
+            && lightMatcher == nil && matchedSettings != nil
     }
     var canCapture: Bool {
-        connected && !busy && folder != nil && settings?.locked == true && lightMatcher == nil
-            && (!needsMatchedCalibration || (matchedSettings != nil && flatField != nil && grayBalance != nil))
+        captureSetup.step == .ready && !busy && lightMatcher == nil && chartReference == nil && cropReview == nil
     }
     var setupStatus: String {
         if lightMatcher != nil { return "Light matching in progress" }
-        if needsMatchedCalibration {
-            if matchedSettings == nil { return "Calibration needs checking · Run Match Lights" }
-            if grayBalance == nil || flatField == nil { return "Camera locked · Capture gray balance and flat field" }
-            return "Camera locked · Calibration ready"
-        }
-        return settings?.locked == true ? "Camera locked" : "Lock camera settings before scanning"
+        return captureSetup.status
+    }
+    func requestCapture() {
+        guard !busy, cropReview == nil, chartReference == nil, lightMatcher == nil else { return }
+        if canCapture { capture() } else { showCaptureSetup = true }
     }
     @Published var supportsSettings = false
     @Published var supportsCalibration = false
@@ -66,7 +75,6 @@ final class DeskModel: ObservableObject {
     }
     @Published var settings: CameraSettings?
     @Published var flatField: FlatFieldProfile?
-    @Published var applyCorrection = true
     @Published var previewMode: ScanPreview = .finished
     @Published var finishedPreview: NSImage?
     @Published var cropReview: CropReview?
@@ -77,7 +85,6 @@ final class DeskModel: ObservableObject {
     var displayedPreview: NSImage? { previewMode == .original ? preview : finishedPreview }
     var displayedDimensions: String { previewMode == .original ? dimensions : finishedDimensions }
     @Published var grayBalance: GrayBalanceProfile?
-    @Published var applyGrayBalance = true
     @Published var chartReference: ChartReference?
     private var referenceCapture = false
     private var chartCapture = false
@@ -136,6 +143,7 @@ final class DeskModel: ObservableObject {
         }
         peer.onClose = { [weak self] reason in
             self?.lightMatcher?.invalidate("Camera disconnected. Reconnect and restart light matching.")
+            self?.calibrationNotice = "Camera disconnected. Reconnect and repeat light matching, gray balance, and flat field."
             self?.matchedSettings = nil; self?.supportsLightMatching = false
             let completion = self?.settingsCompletion; self?.settingsCompletion = nil
             completion?(.failure(ScanCompatibilityError(reason: reason)))
@@ -165,6 +173,7 @@ final class DeskModel: ObservableObject {
                 self.lightMatcher?.observe(message.settings)
                 if let matched = self.matchedSettings,
                    message.settings.map({ matched.matchesLocked($0) }) != true {
+                    self.calibrationNotice = "Camera settings changed. Repeat light matching, gray balance, and flat field."
                     self.matchedSettings = nil; self.flatField = nil; self.grayBalance = nil; self.chartReference = nil
                 }
                 self.invalidateIncompatibleProfiles()
@@ -197,6 +206,7 @@ final class DeskModel: ObservableObject {
     func disconnect() {
         peer?.close()
         peer = nil; connected = false; finish()
+        calibrationNotice = "New camera connection requires light matching, gray balance, and flat field."
         matchedSettings = nil; supportsLightMatching = false
         lightMatcher?.invalidate("Camera disconnected. Reconnect and restart light matching.")
         settings = nil
@@ -206,7 +216,10 @@ final class DeskModel: ObservableObject {
     }
     func setLocked(_ locked: Bool) {
         guard connected, supportsSettings, !busy, settings != nil else { return }
-        if !locked { flatField = nil; grayBalance = nil; chartReference = nil }
+        if !locked {
+            matchedSettings = nil; flatField = nil; grayBalance = nil; chartReference = nil
+            calibrationNotice = "Camera unlocked. Repeat light matching, gray balance, and flat field."
+        }
         issueSettingsCommand(locked ? "lockSettings" : "unlockSettings") { [weak self] result in
             if case .failure(let error) = result { self?.error = error.localizedDescription }
         }
@@ -228,7 +241,8 @@ final class DeskModel: ObservableObject {
     }
     func startLightMatching() {
         guard connected, supportsLightMatching, !busy, lightMatcher == nil else { return }
-        needsMatchedCalibration = true; matchedSettings = nil
+        showCaptureSetup = true
+        matchedSettings = nil; calibrationNotice = nil
         flatField = nil; grayBalance = nil; chartReference = nil; error = nil
         let matcher = LightMatchController(send: { [weak self] message in self?.peer?.send(message) },
             command: { [weak self] kind, completion in
@@ -275,26 +289,31 @@ final class DeskModel: ObservableObject {
         do {
             try archiveSelection.select(url)
             archiveRestoreFailed = false
-            folder = url; error = nil; flatField = nil; grayBalance = nil; chartReference = nil
+            if folder?.standardizedFileURL != url.standardizedFileURL {
+                flatField = nil; grayBalance = nil; chartReference = nil
+                calibrationNotice = "Archive folder changed. Capture new gray-balance and flat-field references."
+            }
+            folder = url; error = nil
         } catch {
             self.error = "Could not use this archive folder. Choose a folder you can read and write. " + error.localizedDescription
         }
     }
     func capture() {
         guard canCapture else { return }
+        showCaptureSetup = false
         beginCapture(reference: false)
     }
     func captureFlatField() {
-        guard supportsCalibration, settings?.locked == true else { return }
+        guard canCalibrate else { return }
         beginCapture(reference: true)
     }
     func captureGrayChart() {
-        guard supportsCalibration, settings?.locked == true else { return }
+        guard canCalibrate else { return }
         beginCapture(reference: false, chart: true)
     }
     private func beginCapture(reference: Bool, chart: Bool = false) {
         guard connected, !busy, cropReview == nil, lightMatcher == nil, folder != nil, settings?.locked == true else { return }
-        if needsMatchedCalibration && matchedSettings == nil { error = "Complete Match Lights before capturing calibration references."; return }
+        if !scanWithoutCalibration && matchedSettings == nil { error = "Complete Match Lights before capturing calibration references."; return }
         referenceCapture = reference
         chartCapture = chart
         let request = CaptureRequest(assetID: UUID(), side: .front)
@@ -320,28 +339,28 @@ final class DeskModel: ObservableObject {
         }
         let reference = referenceCapture
         let chart = chartCapture
-        let profile = applyCorrection && !reference && !chart ? flatField : nil
-        let balance = applyGrayBalance && !reference && !chart ? grayBalance : nil
+        let profile = !scanWithoutCalibration && !reference && !chart ? flatField : nil
+        let balance = !scanWithoutCalibration && !reference && !chart ? grayBalance : nil
         processing = true; finish()
         status = reference ? "Building flat field" : "Saving and processing"
         Task {
-            let result = await Task.detached(priority: .userInitiated) { () -> Result<(URL?, FlatFieldProfile?), Error> in
+            let result = await Task.detached(priority: .userInitiated) { () -> Result<(URL?, FlatFieldProfile?, CGImage?), Error> in
                 do {
                     if reference {
-                        return .success((nil, try ScanArchive.saveReference(info, data: image, folder: folder)))
+                        return .success((nil, try ScanArchive.saveReference(info, data: image, folder: folder), nil))
                     }
-                    if chart { return .success((nil, nil)) }
-                    return .success((try ScanArchive.save(info, data: image, folder: folder, profile: profile, grayBalance: balance), nil))
+                    if chart { return .success((nil, nil, try GrayChartPreview.make(image))) }
+                    return .success((try ScanArchive.save(info, data: image, folder: folder, profile: profile, grayBalance: balance), nil, nil))
                 } catch { return .failure(error) }
             }.value
             processing = false; finish()
             switch result {
-            case .success(let (url, calibration)):
+            case .success(let (url, calibration, chartPreview)):
                 if let calibration {
                     if connected, let current = settings, calibration.reference.settings?.matchesLocked(current) == true { flatField = calibration }
                     status = "Flat field saved"
-                } else if chart {
-                    if connected, let current = settings, info.settings?.matchesLocked(current) == true { chartReference = ChartReference(info: info, data: image) }
+                } else if chart, let chartPreview {
+                    if connected, let current = settings, info.settings?.matchesLocked(current) == true { chartReference = ChartReference(info: info, data: image, preview: chartPreview) }
                     status = "Select the neutral gray patch"
                 } else if let url {
                     assetURL = url; latestURL = nil; finishedPreview = nil; finishedDimensions = ""

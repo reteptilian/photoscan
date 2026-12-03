@@ -1,6 +1,6 @@
 # PhotoScan Work Slices
 
-Living specification and progress tracker. Last updated: 2026-11-14.
+Living specification and progress tracker. Last updated: 2026-12-03.
 
 ## How to Maintain This Document
 
@@ -27,6 +27,8 @@ Implemented capabilities, with physical validation still incomplete:
 User-confirmed: discovery and connection work after selecting the phone from the Cameras menu; a real image was captured and saved. Calibration accuracy and cropping on real prints remain unverified. Full multi-patch color calibration is deferred until the DKC-Pro charts arrive and their reference information can be checked.
 
 See [README.md](README.md) for the current workflow, limitations, and test commands.
+
+Capture-first guidance (2026-12-03): implemented a resumable prerequisite guide with mandatory session light matching/gray balance/flat field, an explicit launch-only uncalibrated testing mode, and cached chart display previews. Desktop build and synthetic readiness, preview, light-matching, and gray-balance checks pass. UI checks cover the guide and target switching/rectangle selection on a generated 48-megapixel chart. Physical workflow and responsiveness verification remain in S01.
 
 See [physical testing follow-ups](FIELD_NOTES.md) for the 2026-11-30 session findings on crop reliability, calibration responsiveness and guidance, orientation, and archive usability.
 

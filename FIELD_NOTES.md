@@ -16,12 +16,16 @@ One side of a light's polarizing sheet still had its protective film attached; t
 
 ### 2. Gray-balance dialog responsiveness
 
+Implementation follow-up (2026-12-03): the chart now gets a cached, orientation-correct 1,600-pixel preview decoded off the main thread before presentation. The original bytes remain the calibration source. Synthetic preview and gray-balance checks pass. In a standalone dialog using a generated 48-megapixel chart, target switching and rectangle selection both worked; the cause of the reported slowdown and physical full-resolution interaction still need validation.
+
 - The gray-balance dialog is very sluggish. The 12% / 18% target dropdown can take many seconds to react and is effectively unusable.
 - Inspection found full-resolution `NSImage(data:)` creation inside `GrayChartView`'s view body. Repeated image creation/decoding/drawing is a candidate cause, not a profiled diagnosis.
 - Investigate main-thread work and prepare/cache a display-sized preview if appropriate, retaining the original capture for calibration measurements.
 - Verify dropdown interaction and dragging the sample rectangle on a physical full-resolution capture.
 
 ### 3. Capture-first workflow and guided calibration
+
+Implementation follow-up (2026-12-03): Capture opens a resumable guide at the exact missing prerequisite. Light matching, gray balance, and flat field are required by default; Scan without Calibration is an explicit, launch-only testing mode and applies no corrections. The guide shows completed steps, explicit patch-selection instructions, and a final Capture Photo action after reference removal. Readiness/preview smoke checks and the desktop build pass; physical workflow testing remains pending.
 
 - The overall calibration process is confusing. The user wants to scan photos but cannot easily tell what is required to enable Capture.
 - Make Capture the prominent primary action instead of presenting calibration controls as the main workflow.
@@ -47,7 +51,7 @@ One side of a light's polarizing sheet still had its protective film attached; t
 - Consider a project concept and a friendly browser of captured images, separate from the internal datastore layout.
 - Let users find, review, and export scans without understanding internal asset directories.
 - An additional observation during this session: Archive Folder sometimes appeared unresponsive or briefly showed a spinner, although Logs responded immediately. The folder was already selected; the cause of the chooser behavior is unconfirmed.
-- Current code clears calibration references when a folder is selected, even if it is the same folder. Review this behavior as part of improving the workflow.
+- Selecting the same archive folder now preserves calibration references (2026-12-03); changing folders still clears gray balance and flat field.
 
 ### 7. Guided polarizer setup and live feedback
 

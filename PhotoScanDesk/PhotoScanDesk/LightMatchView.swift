@@ -17,7 +17,7 @@ struct LightMatchView: View {
     private var instructions: String {
         switch matcher.stage {
         case .prepare:
-            "Place a matte photographic gray card at the print position. Install the polarizers, minimize room light, and let the lights warm up. Turn BOTH lights on at roughly the desired temperature. Drag inside the preview to select a uniform gray area. The app will settle and lock focus, exposure, and white balance."
+            "Place a matte photographic gray card at the print position. Check BOTH sides of each light’s polarizing sheet for removable protective film. Install the polarizers and rotate the camera polarizer to minimize glare in the live preview. Minimize room light, and let the lights warm up. Turn BOTH lights on at roughly the desired temperature. Drag inside the preview to select a uniform gray area. The app will settle and lock focus, exposure, and white balance."
         case .lightA:
             "Turn OFF light B; leave only light A on. Keep its temperature and brightness fixed. Wait for a stable reading, then save A. Camera settings remain locked throughout the comparison."
         case .lightB:
@@ -131,8 +131,8 @@ struct LightMatchView: View {
             Button("Set Final Exposure", action: matcher.finalize).disabled(!matcher.hasFreshFrame)
         case .ready:
             Button("Continue to Gray Balance") {
+                model.showCaptureSetup = true
                 model.closeLightMatching()
-                model.captureGrayChart()
             }.disabled(!matcher.cameraReady || matcher.stable == nil || model.folder == nil)
         case .invalid:
             Button("Start Again", action: matcher.restart)
